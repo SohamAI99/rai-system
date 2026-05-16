@@ -1,0 +1,45 @@
+# ── Core API ──────────────────────────────────────────────────────────────────
+fastapi==0.111.0
+uvicorn[standard]==0.29.0
+pydantic==2.7.1
+pydantic-settings==2.2.1
+python-multipart==0.0.9          # for file uploads
+
+# ── HTTP Client ───────────────────────────────────────────────────────────────
+httpx==0.27.0
+
+# ── Configuration ─────────────────────────────────────────────────────────────
+python-dotenv==1.0.1
+
+# ── Databases / Cache ─────────────────────────────────────────────────────────
+redis==5.0.4
+qdrant-client==1.9.1
+
+# ── AI / Embeddings ───────────────────────────────────────────────────────────
+openai==1.30.1
+anthropic==0.28.0
+tiktoken==0.7.0
+
+# ── Agent Orchestration ───────────────────────────────────────────────────────
+langgraph==0.1.1
+langchain-openai==0.1.8
+
+# ── RAG / PDF ─────────────────────────────────────────────────────────────────
+llama-index==0.10.43
+pymupdf==1.24.4
+feedparser==6.0.11               # arXiv XML parsing
+
+# ── Retrieval ─────────────────────────────────────────────────────────────────
+rank-bm25==0.2.2
+sentence-transformers==3.0.0
+
+# ── Rate Limiting ─────────────────────────────────────────────────────────────
+slowapi==0.1.9
+
+# ── Testing ───────────────────────────────────────────────────────────────────
+pytest==8.2.0
+pytest-asyncio==0.23.6
+httpx                            # already pinned above, used in test client
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+python-slugify==8.0.4
