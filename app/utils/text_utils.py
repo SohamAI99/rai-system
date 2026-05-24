@@ -101,19 +101,3 @@ def normalize_query_for_cache(query: str) -> str:
     query = re.sub(r"[^\w\s]", "", query)
     query = re.sub(r"\s+", " ", query).strip()
     return query
-
-
-def deduplicate_papers(primary: list, secondary: list) -> list:
-    """
-    Remove from *secondary* any papers whose normalised title already appears
-    in *primary*. Uses PaperChunk.dedup_key() for comparison.
-
-    Args:
-        primary:   Papers already collected (e.g. from arXiv).
-        secondary: Candidate papers to filter (e.g. from Semantic Scholar).
-
-    Returns:
-        Subset of *secondary* with no title overlaps against *primary*.
-    """
-    existing_keys = {p.dedup_key() for p in primary}
-    return [p for p in secondary if p.dedup_key() not in existing_keys]

@@ -5,7 +5,6 @@ These are NOT API request/response schemas (those live in app/api/schemas/).
 These are the core domain objects that flow through the agent pipeline:
 
     PaperChunk     — a single paper (or chunk of one) from any source
-    VectorResult   — a Qdrant search hit enriched with hybrid score
     AnalysisOutput — structured extraction produced by the analysis agent
 
 Field names and types match Backend Schema Document §4 exactly.
@@ -98,63 +97,15 @@ class AnalysisOutput(BaseModel):
 
 
 class VectorResult(BaseModel):
-    """
-    A retrieval hit from Qdrant, enriched with hybrid scoring.
-
-    Starts as a pure semantic search result; retrieval.py adds bm25_score
-    and hybrid_score; reranker.py optionally updates rerank_score.
-    The `score` field always holds the final ranking score used downstream.
-    """
+    """Result from Qdrant semantic search, used by the agent pipeline."""
 
     paper_id: str
     title: str
-    authors: List[str] = Field(default_factory=list)
-    year: int = 0
-    abstract: str = ""
-    chunk_text: str = ""
+    score: float = Field(description="Cosine similarity score from Qdrant.")
+    abstract: str
+    chunk_text: str
     chunk_index: int = 0
-    source: str = ""
-    url: str = ""
+    source: str
+    url: str
+    year: int
     citation_count: Optional[int] = None
-
-    # Scoring fields — populated progressively by the retrieval pipeline
-    semantic_score: float = Field(
-        default=0.0, description="Raw cosine similarity from Qdrant (0-1)."
-    )
-    bm25_score: float = Field(
-        default=0.0, description="Normalised BM25 keyword relevance score (0-1)."
-    )
-    hybrid_score: float = Field(
-        default=0.0,
-        description="Combined score: 0.7 * semantic + 0.3 * bm25.",
-    )
-    rerank_score: Optional[float] = Field(
-        default=None,
-        description="Cross-encoder logit; set by reranker.py when available.",
-    )
-
-    @property
-    def score(self) -> float:
-        """Best available score for ranking: rerank > hybrid > semantic."""
-        if self.rerank_score is not None:
-            return self.rerank_score
-        if self.hybrid_score > 0:
-            return self.hybrid_score
-        return self.semantic_score
-
-    @classmethod
-    def from_paper_chunk(cls, paper: "PaperChunk", semantic_score: float = 0.0) -> "VectorResult":
-        """Convenience constructor when converting a PaperChunk into a VectorResult."""
-        return cls(
-            paper_id=paper.paper_id,
-            title=paper.title,
-            authors=paper.authors,
-            year=paper.year,
-            abstract=paper.abstract,
-            chunk_text=paper.chunk_text,
-            chunk_index=paper.chunk_index,
-            source=paper.source,
-            url=paper.url,
-            citation_count=paper.citation_count,
-            semantic_score=semantic_score,
-        )

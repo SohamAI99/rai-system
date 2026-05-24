@@ -36,13 +36,10 @@ class ResearchRequest(BaseModel):
         ),
     ] = 5
 
-    sources: Annotated[
-        List[str],
-        Field(
-            default_factory=lambda: ["arxiv", "semantic_scholar"],
-            description="Data sources to query.",
-        ),
-    ] = ["arxiv", "semantic_scholar"]
+    sources: List[str] = Field(
+        default=["arxiv", "semantic_scholar"],
+        description="Data sources to query.",
+    )
 
     @field_validator("sources")
     @classmethod

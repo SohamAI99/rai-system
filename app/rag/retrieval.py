@@ -1,158 +1,120 @@
 """
-app/rag/retrieval.py — Hybrid retrieval combining semantic + BM25 scores.
-
-Public interface:
-    hybrid_retrieve(query, papers, top_k) → List[VectorResult]
-
-Algorithm (TRD §5.2):
-    1. Upsert `papers` into Qdrant (skipped if already present)
-    2. Semantic search → top 20 candidates with cosine similarity scores
-    3. BM25 on the returned candidates' chunk_text → keyword scores
-    4. Normalise both score sets to [0, 1]
-    5. Combine: hybrid = 0.7 * semantic + 0.3 * bm25
-    6. Sort by hybrid score descending, return top_k
-
-If Qdrant returns no results (empty collection / service down), falls back
-to BM25-only ranking over the input `papers` list.
+app/rag/retrieval.py — Hybrid retrieval: semantic (0.7) + BM25 (0.3).
+Follows TRD §5.2.
 """
-
-from typing import List
-
+import re
+from typing import List, Optional
 from rank_bm25 import BM25Okapi
-
 from app.models import PaperChunk, VectorResult
-from app.services.qdrant_service import search as qdrant_search, upsert_papers
+from app.services.qdrant_service import QdrantService, qdrant_service
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# Weights from TRD §5.2
-SEMANTIC_WEIGHT = 0.7
-BM25_WEIGHT = 0.3
-
-
-# ── BM25 helpers ───────────────────────────────────────────────────────────────
 
 def _tokenize(text: str) -> List[str]:
-    """Simple whitespace + lowercase tokeniser for BM25."""
-    return text.lower().split()
+    """Lowercase, strip punctuation, and split into word tokens."""
+    return re.sub(r"[^\w\s]", "", text.lower()).split()
 
 
-def _bm25_scores(query: str, corpus_texts: List[str]) -> List[float]:
+def _bm25_scores(query: str, papers: List[PaperChunk]) -> List[float]:
     """
-    Compute BM25 scores for each text in *corpus_texts* against *query*.
+    Compute normalised BM25 scores for each paper against the query.
 
-    Returns normalised scores in [0, 1]. If all scores are 0, returns zeros.
-    """
-    tokenized_corpus = [_tokenize(t) for t in corpus_texts]
-    bm25 = BM25Okapi(tokenized_corpus)
-    raw_scores = bm25.get_scores(_tokenize(query))
-
-    max_score = max(raw_scores) if len(raw_scores) > 0 else 0.0
-    if max_score == 0.0:
-        return [0.0] * len(corpus_texts)
-    return [float(s / max_score) for s in raw_scores]
-
-
-def _normalize_scores(scores: List[float]) -> List[float]:
-    """Min-max normalise a list of floats to [0, 1]."""
-    if not scores:
-        return []
-    min_s, max_s = min(scores), max(scores)
-    if max_s == min_s:
-        return [1.0] * len(scores)
-    return [(s - min_s) / (max_s - min_s) for s in scores]
-
-
-# ── Fallback: BM25-only over PaperChunk list ──────────────────────────────────
-
-def _bm25_only_rank(
-    query: str, papers: List[PaperChunk], top_k: int
-) -> List[VectorResult]:
-    """
-    Rank *papers* purely by BM25 when Qdrant is unavailable.
-
-    Used as a graceful fallback so the pipeline never returns empty results
-    just because the vector DB is down.
+    Returns a list of floats in [0, 1] in the same order as papers.
     """
     if not papers:
         return []
+    corpus = [_tokenize(p.abstract + " " + p.title) for p in papers]
+    bm25 = BM25Okapi(corpus)
+    scores = bm25.get_scores(_tokenize(query))
+    max_score = max(scores) if max(scores) > 0 else 1.0
+    return [float(s / max_score) for s in scores]
 
-    texts = [p.chunk_text for p in papers]
-    scores = _bm25_scores(query, texts)
-
-    results = []
-    for paper, bm25_score in zip(papers, scores):
-        vr = VectorResult.from_paper_chunk(paper)
-        vr.bm25_score = bm25_score
-        vr.hybrid_score = bm25_score   # no semantic score available
-        results.append(vr)
-
-    results.sort(key=lambda r: r.hybrid_score, reverse=True)
-    logger.info("BM25-only fallback returned %d results.", len(results[:top_k]))
-    return results[:top_k]
-
-
-# ── Public API ─────────────────────────────────────────────────────────────────
 
 async def hybrid_retrieve(
     query: str,
     papers: List[PaperChunk],
-    top_k: int = 5,
+    top_k: int = 20,
+    qdrant_svc: Optional[QdrantService] = None,
 ) -> List[VectorResult]:
     """
-    Perform hybrid retrieval: semantic (Qdrant) + keyword (BM25).
+    Hybrid semantic + BM25 retrieval.
 
-    Args:
-        query:   User's original research query.
-        papers:  Papers fetched from arXiv / Semantic Scholar — they are
-                 upserted into Qdrant first so the semantic search has data.
-        top_k:   Final number of results to return after reranking.
+    Combines Qdrant cosine similarity (weight 0.7) with BM25 keyword
+    matching (weight 0.3) and returns the top_k VectorResult objects
+    sorted by combined score descending.
 
-    Returns:
-        List[VectorResult] sorted by hybrid_score descending.
+    Falls back to pure BM25 ranking when Qdrant is unavailable.
     """
-    if not papers:
-        logger.warning("hybrid_retrieve called with empty papers list.")
-        return []
+    svc = qdrant_svc or qdrant_service
 
-    # Step 1 — Ingest papers into Qdrant
-    try:
-        n_upserted = await upsert_papers(papers)
-        logger.info("Upserted %d papers before hybrid search.", n_upserted)
-    except Exception as exc:
-        logger.error("Upsert failed — falling back to BM25-only: %s", exc)
-        return _bm25_only_rank(query, papers, top_k)
+    # ── Semantic search via Qdrant ──────────────────────────────────────────
+    semantic_results = await svc.search(query, top_k=top_k)
+    semantic_map: dict[str, VectorResult] = {r.paper_id: r for r in semantic_results}
 
-    # Step 2 — Semantic search: fetch top 20 candidates
-    semantic_results = await qdrant_search(query_text=query, top_k=20)
+    # ── BM25 scores on the candidate papers ────────────────────────────────
+    bm25_map: dict[str, float] = {}
+    if papers:
+        bm25_raw = _bm25_scores(query, papers)
+        for paper, score in zip(papers, bm25_raw):
+            bm25_map[paper.paper_id] = score
 
-    if not semantic_results:
-        logger.warning("Qdrant returned no results — falling back to BM25-only.")
-        return _bm25_only_rank(query, papers, top_k)
+    # ── Combine scores ──────────────────────────────────────────────────────
+    all_ids = set(semantic_map.keys()) | set(bm25_map.keys())
+    combined: List[tuple[float, VectorResult]] = []
 
-    # Step 3 — BM25 on the Qdrant candidates
-    corpus_texts = [r.chunk_text for r in semantic_results]
-    bm25_raw = _bm25_scores(query, corpus_texts)
+    for pid in all_ids:
+        sem_score = semantic_map[pid].score if pid in semantic_map else 0.0
+        bm25_score = bm25_map.get(pid, 0.0)
+        combined_score = 0.7 * sem_score + 0.3 * bm25_score
 
-    # Step 4 — Normalise semantic scores
-    sem_raw = [r.semantic_score for r in semantic_results]
-    sem_norm = _normalize_scores(sem_raw)
+        if pid in semantic_map:
+            result = semantic_map[pid]
+        else:
+            # BM25-only hit — build VectorResult from the PaperChunk
+            paper = next((p for p in papers if p.paper_id == pid), None)
+            if not paper:
+                continue
+            result = VectorResult(
+                paper_id=paper.paper_id,
+                title=paper.title,
+                score=bm25_score,
+                abstract=paper.abstract,
+                chunk_text=paper.chunk_text,
+                chunk_index=paper.chunk_index,
+                source=paper.source,
+                url=paper.url,
+                year=paper.year,
+                citation_count=paper.citation_count,
+            )
 
-    # Step 5 — Combine and attach scores
-    for result, sem, bm25 in zip(semantic_results, sem_norm, bm25_raw):
-        result.bm25_score = bm25
-        result.hybrid_score = round(
-            SEMANTIC_WEIGHT * sem + BM25_WEIGHT * bm25, 6
-        )
+        result = result.model_copy(update={"score": combined_score})
+        combined.append((combined_score, result))
 
-    # Step 6 — Sort by hybrid score, return top_k
-    semantic_results.sort(key=lambda r: r.hybrid_score, reverse=True)
-    final = semantic_results[:top_k]
+    combined.sort(key=lambda x: x[0], reverse=True)
+    results = [r for _, r in combined[:top_k]]
 
-    logger.info(
-        "hybrid_retrieve → top %d | scores: %s",
-        len(final),
-        [round(r.hybrid_score, 3) for r in final],
-    )
-    return final
+    # ── BM25 fallback when Qdrant is unreachable ────────────────────────────
+    if not results and papers:
+        logger.warning("Qdrant unavailable, falling back to BM25-only retrieval.")
+        bm25_raw = _bm25_scores(query, papers)
+        scored = sorted(zip(papers, bm25_raw), key=lambda x: x[1], reverse=True)
+        results = [
+            VectorResult(
+                paper_id=p.paper_id,
+                title=p.title,
+                score=score,
+                abstract=p.abstract,
+                chunk_text=p.chunk_text,
+                chunk_index=p.chunk_index,
+                source=p.source,
+                url=p.url,
+                year=p.year,
+                citation_count=p.citation_count,
+            )
+            for p, score in scored[:top_k]
+        ]
+
+    logger.info("Hybrid retrieval returned %d results.", len(results))
+    return results

@@ -18,7 +18,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from app.api.routes import health
+from app.api.routes import health, research, report, status, upload
 from app.config import settings
 from app.utils.logger import get_logger
 
@@ -96,12 +96,10 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 API_PREFIX = "/api/v1"
 
 app.include_router(health.router, prefix=API_PREFIX)
-
-# Stub routers — will be filled in on Days 6 and 13
-# app.include_router(research.router, prefix=API_PREFIX)
-# app.include_router(upload.router, prefix=API_PREFIX)
-# app.include_router(status.router, prefix=API_PREFIX)
-# app.include_router(report.router, prefix=API_PREFIX)
+app.include_router(research.router, prefix=API_PREFIX)
+app.include_router(upload.router, prefix=API_PREFIX)
+app.include_router(status.router, prefix=API_PREFIX)
+app.include_router(report.router, prefix=API_PREFIX)
 
 
 # ── Root redirect ──────────────────────────────────────────────────────────────

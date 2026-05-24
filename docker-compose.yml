@@ -35,6 +35,56 @@ services:
       timeout: 5s
       retries: 5
 
+  # ── FastAPI Backend ────────────────────────────────────────────────────────
+  api:
+    build: .
+    container_name: rai_api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - REDIS_URL=redis://redis:6379/0
+      - ENVIRONMENT=prod
+      - LOG_LEVEL=INFO
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      start-period: 40s
+      retries: 3
+
+  # ── Streamlit Frontend ─────────────────────────────────────────────────────
+  frontend:
+    image: python:3.11-slim
+    container_name: rai_frontend
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    environment:
+      - BACKEND_URL=http://api:8000
+    working_dir: /frontend
+    volumes:
+      - ./frontend:/frontend
+    command: >-
+      sh -c "pip install streamlit>=1.35.0 httpx>=0.27.0 -q &&
+             streamlit run app.py
+             --server.port 8501
+             --server.address 0.0.0.0
+             --server.headless true"
+    depends_on:
+      - api
+
 volumes:
   qdrant_data:
     driver: local
